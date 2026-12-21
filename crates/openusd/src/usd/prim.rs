@@ -1521,8 +1521,9 @@ fn in_namespace(name: &str, namespace: &str) -> bool {
 /// the stage with the prim's path so the introspection that needs both — the
 /// composed child names — is reachable here, alongside the raw graph via
 /// [`graph`](Self::graph). Like [`Prim`], it is a cheap value handle: each query
-/// borrows the cache briefly. Composition diagnostics remain available through
-/// [`Stage::composition_errors`].
+/// borrows the cache briefly. The stage's composition diagnostics, all prims
+/// together, are [`Stage::composition_errors`]; one prim's are
+/// [`errors`](Self::errors).
 ///
 /// Its queries answer at the composition tier, where the stage's population
 /// plays no part: a prim the population mask excludes, or one below an inactive
@@ -1580,6 +1581,16 @@ impl PrimIndexRef {
     pub(crate) fn graph_composed(&self) -> Result<pcp::PrimIndex, pcp::QueryError> {
         self.stage
             .opinions(&self.path, |g, c| Ok(c.index(g, &self.path)?.clone()))
+    }
+
+    /// The recoverable errors composing this prim's index recorded (C++
+    /// `PcpPrimIndex::GetLocalErrors`): an arc whose target did not load, a
+    /// cycle, and the other [`pcp::CompositionDiagnostic`]s of the prim
+    /// alone. A descendant's errors are on its own index. Unlike
+    /// [`Stage::composition_errors`], the list keeps an arc into a muted
+    /// branch.
+    pub fn errors(&self) -> Result<Vec<pcp::CompositionDiagnostic>> {
+        Ok(self.stage.opinions(&self.path, |g, c| c.index_errors(g, &self.path))?)
     }
 
     /// Composes this prim's child names together with the names prohibited at it
@@ -1944,7 +1955,6 @@ mod tests {
 
     use crate::Result;
 
-    use crate::sdf;
     use crate::tf::Token;
     use crate::usd::Property;
     use crate::usd::stage::tests::stage;
@@ -1952,6 +1962,7 @@ mod tests {
         ApplyApiError, Attribute, Object, PrimPredicate, PrimRange, PrimStatus, Relationship, SchemaRegistry, Stage,
         StageAuthoringError, VersionFilter,
     };
+    use crate::{pcp, sdf};
 
     /// A stage over the shared test schema family, so prim definitions have
     /// something to resolve against.
@@ -3152,6 +3163,30 @@ mod tests {
         let borrowed = index.with(|index| index.nodes().map(|node| node.path().to_string()).collect::<Vec<_>>())?;
         assert_eq!(borrowed, copied);
         assert_eq!(borrowed, ["/Child", "/Base"]);
+        Ok(())
+    }
+
+    /// A failed arc is an error of the index that authors it alone.
+    #[test]
+    fn prim_index_errors() -> Result<()> {
+        let stage = stage()?;
+        let model = stage.define_prim("/Model")?;
+        let child = stage.define_prim("/Model/Child")?;
+        model.references().add("./missing.usda")?;
+        let errors = model.prim_index().errors()?;
+        let [
+            pcp::CompositionDiagnostic::UnresolvedLayer {
+                asset_path, site_path, ..
+            },
+        ] = errors.as_slice()
+        else {
+            panic!("one unresolved reference: {errors:?}");
+        };
+        assert!(asset_path.ends_with("missing.usda"), "{asset_path}");
+        assert_eq!(site_path.as_str(), "/Model");
+        assert!(child.prim_index().errors()?.is_empty());
+        assert!(stage.prim_index("/")?.errors()?.is_empty());
+        assert_eq!(stage.composition_errors(), errors);
         Ok(())
     }
 }

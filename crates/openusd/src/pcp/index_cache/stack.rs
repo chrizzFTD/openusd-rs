@@ -30,6 +30,19 @@ impl IndexCache {
         Ok(self.cached(prim.path()))
     }
 
+    /// Returns the recoverable errors building a prim's [`PrimIndex`]
+    /// recorded, in the order it recorded them, building it if needed (C++
+    /// `PcpPrimIndex::GetLocalErrors`). The prim's properties and its
+    /// descendants report their own.
+    pub fn index_errors(
+        &mut self,
+        graph: &LayerView<'_>,
+        path: &Path,
+    ) -> Result<Vec<CompositionDiagnostic>, QueryError> {
+        let prim = self.composing_prim(graph, &path.prim_path())?;
+        Ok(self.store.errors_at(prim.path()).cloned().collect())
+    }
+
     /// Returns the prim stack: each `(layer, spec path)` site that contributes
     /// a prim spec, strongest first (C++ `UsdPrim::GetPrimStack`).
     ///
