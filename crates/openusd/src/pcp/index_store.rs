@@ -390,6 +390,12 @@ impl IndexStore {
         self.entries.get(path).map(|entry| &entry.index)
     }
 
+    /// The recoverable errors the build of the index cached at `path`
+    /// recorded, none when no entry is cached.
+    pub(super) fn errors_at(&self, path: &Path) -> impl Iterator<Item = &CompositionDiagnostic> {
+        self.entries.get(path).into_iter().flat_map(|entry| entry.errors.iter())
+    }
+
     /// The child-propagation context cached at `path`, if any.
     pub(super) fn context_at(&self, path: &Path) -> Option<&CompositionContext> {
         self.entries.get(path).map(|entry| &entry.context)
