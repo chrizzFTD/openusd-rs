@@ -262,17 +262,48 @@ fn nested_shader_edit() {
 }
 
 #[test]
-fn shader_removal_silent() {
-    // As UsdImaging: a prim gone from the stage has no adapter, and its
-    // material is not told. The network read again has lost it.
+fn shader_removal_dirties() {
+    // UsdImaging sends no notice here: it looks for the material through
+    // the adapter of the removed prim, which has none. No connection
+    // reaches the shader any more, so the whole network is dirtied.
     let (_dir, index) = setup();
     let recorder = RecordingObserver::on(index.as_ref());
     index.stage().unwrap().remove_prim("/preview/tex").unwrap();
     index.apply_pending_updates();
     let notices = recorder.take();
-    assert!(dirtied(&notices, "/preview").is_empty(), "{notices:?}");
+    assert_eq!(dirtied(&notices, "/preview"), ["material"], "{notices:?}");
+    assert_eq!(notices.len(), 1, "{notices:?}");
     let net = network(&index, "/preview", "");
     assert!(locate(&net, &Locator::parse("nodes/tex")).is_none());
+}
+
+#[test]
+fn nested_removal_dirties() {
+    // A shader in a node graph, then the graph itself.
+    let (_dir, index) = setup();
+    let recorder = RecordingObserver::on(index.as_ref());
+    for path in ["/mtlx/graph/ss", "/mtlx/graph"] {
+        index.stage().unwrap().remove_prim(path).unwrap();
+        index.apply_pending_updates();
+        let notices = recorder.take();
+        assert!(!dirtied(&notices, "/mtlx").is_empty(), "{path}: {notices:?}");
+        assert!(notices.iter().all(|n| matches!(n, Notice::Dirtied(_))), "{notices:?}");
+    }
+}
+
+#[test]
+fn material_removal_removes() {
+    // Its shaders go with it, and nothing is left to dirty.
+    let (_dir, index) = setup();
+    let recorder = RecordingObserver::on(index.as_ref());
+    index.stage().unwrap().remove_prim("/preview").unwrap();
+    index.apply_pending_updates();
+    assert_eq!(
+        recorder.take(),
+        [Notice::Removed(openusd_imaging::hd::scene_index::Removed {
+            path: p("/preview")
+        })]
+    );
 }
 
 #[test]
