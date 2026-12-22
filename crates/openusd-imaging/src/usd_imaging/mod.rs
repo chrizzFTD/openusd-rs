@@ -213,11 +213,13 @@ impl StageSceneIndex {
         }
         let mut removed = Vec::new();
         let mut added = Vec::new();
-        // A shader or node graph resynced under a material or light filter
-        // is not repopulated but invalidates its representing ancestor
-        // (below), as `UsdImagingStageSceneIndex::_ApplyPendingResyncs` does
-        // for a `RepresentedByAncestor` prim. Any other prim under one is
-        // repopulated, its subtree added though population never reached it.
+        // A shader or node graph resynced under a material or light filter is
+        // not repopulated but invalidates its representing ancestor (below),
+        // as `UsdImagingStageSceneIndex::_ApplyPendingResyncs` does for a
+        // `RepresentedByAncestor` prim. So does an unpopulated prim removed
+        // from under one, where UsdImaging sends no notice. Any other prim
+        // under one is repopulated, its subtree added though population never
+        // reached it.
         let represented: Vec<Option<(usd::Prim, usd::Prim)>> =
             roots.iter().map(|root| self.representing_ancestor(root)).collect();
         for (root, represented_by) in roots.iter().zip(&represented) {
@@ -240,16 +242,16 @@ impl StageSceneIndex {
             );
             added.extend(now);
         }
-        // As `UsdImagingStageSceneIndex::ApplyPendingUpdates`: the
-        // properties whose spec came or went (the `Resync` pass), then those
-        // whose value changed (the `Update` pass), each pass one entry per
-        // prim it invalidates, so a prim both passes invalidate is dirtied
-        // twice. A shader or node graph resynced under a material or light
-        // filter is a property resync of it with the empty name (UsdImaging's
-        // `RepresentedByAncestor` prims), replacing its other resynced
-        // properties; the property changes under a repopulated prim are
-        // dropped; a prim gone from the stage has no adapter, and is removed
-        // only if it was added.
+        // As `UsdImagingStageSceneIndex::ApplyPendingUpdates`: the properties
+        // whose spec came or went (the `Resync` pass), then those whose value
+        // changed (the `Update` pass), each pass one entry per prim it
+        // invalidates, so a prim both passes invalidate is dirtied twice. A
+        // shader or node graph resynced under a material or light filter, or
+        // removed from under one, is a property resync of it with the empty
+        // name (UsdImaging's `RepresentedByAncestor` prims), replacing its
+        // other resynced properties; the property changes under a repopulated
+        // prim are dropped; a prim gone from the stage is removed only if it
+        // was added.
         let mut resynced_properties = pending.resynced_properties;
         let mut updated_properties = pending.updated_properties;
         // A property whose spec came or went is no longer the data source
@@ -543,11 +545,19 @@ impl StageSceneIndex {
     /// For a prim its type's adapter has represented by an ancestor
     /// ([`PopulationMode::RepresentedByAncestor`]: a shader, a node graph),
     /// the nearest ancestor whose adapter represents its descendants (a
-    /// material, a light filter), which represents it, and the prim.
+    /// material, a light filter), which represents it, and the prim. A prim
+    /// gone from the stage has no type left to ask: it counts as represented
+    /// unless the index populated it. UsdImaging finds no adapter for a gone
+    /// prim, and so no ancestor.
     fn representing_ancestor(&self, path: &sdf::Path) -> Option<(usd::Prim, usd::Prim)> {
         let stage = self.stage()?;
         let prim = stage.prim(path).ok()?;
-        if !prim.is_valid().unwrap_or(false) || self.population_mode(&prim) != PopulationMode::RepresentedByAncestor {
+        let represented = if prim.is_valid().unwrap_or(false) {
+            self.population_mode(&prim) == PopulationMode::RepresentedByAncestor
+        } else {
+            !self.populated.borrow().contains_key(path)
+        };
+        if !represented {
             return None;
         }
         Some((self.representing(&stage, path)?, prim))
